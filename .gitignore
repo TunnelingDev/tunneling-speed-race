@@ -1,0 +1,16 @@
+# Build output
+/target
+
+# Secrets: only .env.example may be committed
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*keypair*.json
+id.json
+
+# Race results and the generated public board files stay on the race machine
+/results
+/public
+*.jsonl
