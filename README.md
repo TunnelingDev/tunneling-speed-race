@@ -47,14 +47,9 @@ Both sides of a race always pay the same tip and priority fee and request the sa
 limit. Each race draws its values from the ranges `TIP_LAMPORTS_MIN..MAX`,
 `COMPUTE_UNIT_PRICE_MIN..MAX` and `COMPUTE_UNIT_LIMIT_MIN..MAX` (or a single `TIP_LAMPORTS` etc.),
 so race transactions have no fixed fingerprint. `<PROVIDER>_TIP_LAMPORTS[_MIN|_MAX]` overrides the
-tip range for races against one competitor. Keep the tip range above every competitor's minimum.
-Minimums measured from Frankfurt on 2026-11-19 (lower tips are rejected, not silently accepted):
-
-| Provider | Minimum tip |
-|---|---|
-| Helius Sender | 0.0002 SOL |
-| Astralane | 0.001 SOL |
-| Nozomi | 0.001 SOL |
+tip range for races against one competitor. Keep the whole tip range above every competitor's
+current minimum tip: providers reject lower tips outright, and their minimums change over time.
+Check each provider's documentation, and use `probe` to confirm that a tip is accepted and lands.
 
 ## Run
 
@@ -122,7 +117,7 @@ every proof of that day, and nothing else.
   "sent_at_ms": 1763537184002,
   "send_slot": 471292837,
   "nonce_account": "…", "nonce": "…",
-  "tip_lamports": 1000000, "compute_unit_price": 200000, "compute_unit_limit": 60000,
+  "tip_lamports": …, "compute_unit_price": …, "compute_unit_limit": …,   // this race's draw
   "tunneling": { "provider": "tunneling", "signature": "…", "tip_account": "…",
                  "send": { "accepted": true, "http_status": 200, "response_ms": 1, "error": null },
                  "landed_slot": 471292840, "landed_err": null },
