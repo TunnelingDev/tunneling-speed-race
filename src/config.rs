@@ -28,6 +28,8 @@ pub struct Config {
     pub compute_unit_price: (u64, u64),
     /// Compute unit limit range. One draw per race, both sides.
     pub compute_unit_limit: (u32, u32),
+    /// What the race transaction does besides advancing the nonce and tipping.
+    pub payload: Payload,
     pub races_per_day: u32,
     /// Private randomness: send times, opponent order, public ids, proofs. See `secret`.
     pub secret: Secret,
@@ -39,6 +41,46 @@ pub struct Config {
     pub public_file: PathBuf,
     /// Shell command run after `public_file` is rewritten, e.g. an scp to the website.
     pub publish_cmd: Option<String>,
+}
+
+/// `PAYLOAD=transfer` (default): the race transaction only advances the nonce and tips.
+/// `PAYLOAD=pump`: it also makes a small pump.fun buy (see `pump`). Every pump setting is
+/// required and has no default: which coins and amounts are used stays private.
+pub enum Payload {
+    Transfer,
+    Pump(PumpSettings),
+}
+
+pub struct PumpSettings {
+    /// Coins to buy. Each race picks one at random among those still on their bonding curve.
+    pub mints: Vec<Pubkey>,
+    /// SOL spent per race, lamports (inclusive range, one draw per race).
+    pub spend_lamports: (u64, u64),
+    /// Slippage floor: fewest tokens accepted (inclusive range, one draw per race).
+    pub min_tokens_out: (u64, u64),
+}
+
+impl Payload {
+    fn from_env() -> Result<Self> {
+        match optional("PAYLOAD").as_deref().unwrap_or("transfer") {
+            "transfer" => Ok(Payload::Transfer),
+            "pump" => {
+                let mints = pubkey_list("PUMP_MINTS")?
+                    .filter(|m| !m.is_empty())
+                    .context("PAYLOAD=pump needs PUMP_MINTS (see .env.example)")?;
+                let spend_lamports = required_range("PUMP_SPEND_LAMPORTS")?;
+                if spend_lamports.0 == 0 {
+                    bail!("PUMP_SPEND_LAMPORTS must be above 0");
+                }
+                Ok(Payload::Pump(PumpSettings {
+                    mints,
+                    spend_lamports,
+                    min_tokens_out: required_range("PUMP_MIN_TOKENS_OUT")?,
+                }))
+            }
+            other => bail!("PAYLOAD must be transfer or pump, not {other}"),
+        }
+    }
 }
 
 impl Config {
@@ -95,6 +137,7 @@ impl Config {
             tip_lamports: range("TIP_LAMPORTS", 1_000_000)?,
             compute_unit_price: range("COMPUTE_UNIT_PRICE", 200_000)?,
             compute_unit_limit: range("COMPUTE_UNIT_LIMIT", 60_000)?,
+            payload: Payload::from_env()?,
             races_per_day,
             rivals,
             landing_timeout: Duration::from_millis(parse_or("LANDING_TIMEOUT_MS", 30_000)?),
@@ -213,6 +256,17 @@ fn keypair(name: &str) -> Result<Keypair> {
     Ok(Keypair::from_base58_string(&raw))
 }
 
+/// Like `range`, but one of `NAME` / `NAME_MIN` must be set: no built-in default.
+fn required_range<T: FromStr + Copy + PartialOrd + Default>(name: &str) -> Result<(T, T)>
+where
+    T::Err: std::fmt::Display,
+{
+    if optional(name).is_none() && optional(&format!("{name}_MIN")).is_none() {
+        bail!("{name} (or {name}_MIN / {name}_MAX) is required (see .env.example)");
+    }
+    range(name, T::default())
+}
+
 /// `NAME_MIN`..=`NAME_MAX` if set, else `NAME` for both ends, else `default`.
 fn range<T: FromStr + Copy + PartialOrd>(name: &str, default: T) -> Result<(T, T)>
 where
@@ -249,6 +303,7 @@ impl Config {
             tip_lamports: (1_000_000, 1_000_000),
             compute_unit_price: (200_000, 200_000),
             compute_unit_limit: (60_000, 60_000),
+            payload: Payload::Transfer,
             races_per_day: 50,
             secret,
             rivals: vec![Kind::Helius, Kind::Astralane, Kind::Nozomi],

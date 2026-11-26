@@ -6,7 +6,9 @@
 //! 1. advance the durable nonce (must be first)
 //! 2. set compute unit limit
 //! 3. set compute unit price (priority fee)
-//! 4. transfer `TIP_LAMPORTS` to the provider's tip account
+//! 4. the payload, if any: with `PAYLOAD=pump`, create the token account (idempotent) and a small
+//!    pump.fun buy (see `pump`); with `PAYLOAD=transfer`, nothing
+//! 5. transfer `TIP_LAMPORTS` to the provider's tip account
 //!
 //! Because both copies use the same nonce, at most one of them can ever land.
 //!
@@ -42,20 +44,27 @@ pub struct RaceTx<'a> {
     pub compute_unit_limit: u32,
     pub compute_unit_price: u64,
     pub tip_lamports: u64,
+    /// Payload instructions placed between the compute budget and the tip.
+    pub payload: Vec<Instruction>,
 }
 
 impl RaceTx<'_> {
     pub fn build(&self, tip_account: Pubkey) -> Result<BuiltTx> {
         let payer = self.payer.pubkey();
-        let instructions = vec![
+        let mut instructions = vec![
             solana_system_interface::instruction::advance_nonce_account(
                 &self.nonce_account,
                 &self.nonce_authority.pubkey(),
             ),
             set_compute_unit_limit(self.compute_unit_limit),
             set_compute_unit_price(self.compute_unit_price),
-            solana_system_interface::instruction::transfer(&payer, &tip_account, self.tip_lamports),
         ];
+        instructions.extend(self.payload.iter().cloned());
+        instructions.push(solana_system_interface::instruction::transfer(
+            &payer,
+            &tip_account,
+            self.tip_lamports,
+        ));
         let message = Message::try_compile(&payer, &instructions, &[], self.nonce.clone())?;
         let tx = if payer == self.nonce_authority.pubkey() {
             VersionedTransaction::try_new(VersionedMessage::V0(message), &[self.payer])?
@@ -101,6 +110,7 @@ mod tests {
             compute_unit_limit: 60_000,
             compute_unit_price: 200_000,
             tip_lamports: 1_000_000,
+            payload: vec![],
         }
         .build(tip)
         .unwrap();
@@ -111,5 +121,43 @@ mod tests {
         let memo = pubkey!("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
         assert!(!msg.static_account_keys().contains(&memo));
         assert!(msg.static_account_keys().contains(&tip));
+    }
+
+    #[test]
+    fn pump_payload_sits_between_budget_and_tip() {
+        let payer = Keypair::new();
+        let tip = Pubkey::new_unique();
+        let buy = crate::pump::PumpBuy {
+            mint: Pubkey::new_unique(),
+            base_token_program: crate::pump::TOKEN_2022_PROGRAM,
+            spend_lamports: 1,
+            min_tokens_out: 1,
+            buyback_fee_recipient: crate::pump::BUYBACK_FEE_RECIPIENTS[0],
+        };
+        let tx = RaceTx {
+            payer: &payer,
+            nonce_authority: &payer,
+            nonce_account: Pubkey::new_unique(),
+            nonce: Hash::new_from_array([7; 32]),
+            compute_unit_limit: 150_000,
+            compute_unit_price: 200_000,
+            tip_lamports: 1_000_000,
+            payload: buy.instructions(&payer.pubkey()),
+        }
+        .build(tip)
+        .unwrap();
+        let raw = BASE64_STANDARD.decode(&tx.base64).unwrap();
+        let decoded: VersionedTransaction = bincode::deserialize(&raw).unwrap();
+        let msg = &decoded.message;
+        let keys = msg.static_account_keys();
+        let progs: Vec<Pubkey> = msg
+            .instructions()
+            .iter()
+            .map(|i| keys[i.program_id_index as usize])
+            .collect();
+        assert_eq!(progs.len(), 6);
+        assert_eq!(progs[4], crate::pump::PUMP_PROGRAM);
+        assert_eq!(progs[5], solana_system_interface::program::ID);
+        assert!(raw.len() <= 1232, "fits in a packet: {}", raw.len());
     }
 }

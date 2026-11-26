@@ -159,7 +159,7 @@ mod tests {
         json!({
             "race_id": id, "region": "fra", "scheduled_at_ms": at, "send_slot": 100, "tip_lamports": 1_234_567,
             "compute_unit_price": 211_000, "compute_unit_limit": 55_000,
-            "tunneling": { "signature": "AAAA1111111111111111111111111111BBBB", "send": { "accepted": ours_ok }, "landed_slot": ours_slot },
+            "tunneling": { "signature": "AAAA1111111111111111111111111111BBBB", "send": { "accepted": ours_ok }, "landed_slot": ours_slot, "landed_leader": "LEADER1111" },
             "rival": { "provider": "helius", "signature": "CCCC2222222222222222222222222222DDDD", "send": { "accepted": rival_ok }, "landed_slot": rival_slot },
         })
     }
@@ -205,6 +205,7 @@ mod tests {
         // Hour only, opaque id, no signature fragment, no slot, no fee.
         assert_eq!(p["hour"].as_i64(), Some(20_000 * DAY_MS + 5 * HOUR_MS));
         assert!(!text.contains("20261123") && !text.contains("AAAA") && !text.contains("BBBB"));
+        assert!(!text.contains("LEADER"), "leaders must not be public");
         for k in [
             "slot",
             "slots",
@@ -214,6 +215,9 @@ mod tests {
             "compute",
             "send_slot",
             "landed_slot",
+            "leader",
+            "send_leader",
+            "leader_path",
             "at",
         ] {
             assert!(p.get(k).is_none(), "{k} must not be public");

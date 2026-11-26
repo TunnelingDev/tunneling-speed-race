@@ -23,7 +23,7 @@ solana-hash = "4"
 solana-instruction = "3"
 solana-keypair = "3"
 solana-message = "4"
-solana-pubkey = { version = "4", features = ["sha2"] }
+solana-pubkey = { version = "4", features = ["sha2", "curve25519"] }
 solana-signature = "3"
 solana-signer = "3"
 solana-system-interface = { version = "3.2.0", features = ["bincode", "serde"] }

@@ -14,10 +14,11 @@ transaction senders (Helius Sender, Astralane, Nozomi).
    | 1 | Advance the durable nonce | same nonce account |
    | 2 | Set compute unit limit | `COMPUTE_UNIT_LIMIT` |
    | 3 | Set compute unit price (priority fee) | `COMPUTE_UNIT_PRICE` |
-   | 4 | Transfer the tip | same amount, each to its own provider's published tip account |
+   | 4 | Payload (see [Payload](#payload)) | identical |
+   | 5 | Transfer the tip | same amount, each to its own provider's published tip account |
 
-   The transaction trades nothing; it only moves the tip. It carries no memo or other marker, so
-   a provider cannot tell a race transaction from ordinary traffic.
+   It carries no memo or other marker, so a provider cannot tell a race transaction from
+   ordinary traffic.
 3. Open both connections ahead of time, then send both copies at the same moment
    (spawned together, in random order).
 4. Poll the signatures. Both copies use the same nonce, so **at most one can ever land**. The one
@@ -50,6 +51,30 @@ so race transactions have no fixed fingerprint. `<PROVIDER>_TIP_LAMPORTS[_MIN|_M
 tip range for races against one competitor. Keep the whole tip range above every competitor's
 current minimum tip: providers reject lower tips outright, and their minimums change over time.
 Check each provider's documentation, and use `probe` to confirm that a tip is accepted and lands.
+
+## Payload
+
+`PAYLOAD` decides what the transaction does besides advancing the nonce and tipping:
+
+- `transfer` (default): nothing. The transaction only moves the tip.
+- `pump`: a small pump.fun buy, the kind of trade most latency-sensitive traffic is. Two
+  instructions: create the buyer's token account if it does not exist (idempotent), then
+  `buy_exact_quote_in_v3`, which spends an exact amount of SOL on a coin's bonding curve
+  ([pump program docs](https://github.com/pump-fun/pump-public-docs/blob/main/docs/instructions/TRADE_V3.md)).
+  Each race picks a coin from `PUMP_MINTS` (only SOL-paired coins still on their bonding curve;
+  cashback coins are skipped), an amount from `PUMP_SPEND_LAMPORTS_MIN..MAX`, a slippage floor
+  from `PUMP_MIN_TOKENS_OUT_MIN..MAX` and one of pump's published buyback fee recipients. Both
+  copies carry the same buy. If no listed coin qualifies, the race runs as a plain transfer and
+  the record says why (`payload_fallback`).
+
+The pump settings have **no defaults** and are not published: which coins and amounts an
+operator uses would otherwise single out its race transactions on-chain. Raise
+`COMPUTE_UNIT_LIMIT_*` for `pump` (a buy uses several times the compute of a transfer) and check a
+configuration before running it:
+
+```
+./target/release/tunneling-speed-race simulate 3   # build and simulate race transactions, send nothing
+```
 
 ## Run
 
@@ -116,16 +141,28 @@ every proof of that day, and nothing else.
   "scheduled_at_ms": 1763537184000,   // planned send time
   "sent_at_ms": 1763537184002,
   "send_slot": 471292837,
+  "send_leader": "…",                  // leader identity of send_slot
+  "leader_path": [                     // leaders from send_slot to the winner's landing slot, one entry per run
+    { "slot": 471292836, "identity": "…", "client": "JitoLabs", "version": "…" }   // as reported in gossip
+  ],
   "nonce_account": "…", "nonce": "…",
   "tip_lamports": …, "compute_unit_price": …, "compute_unit_limit": …,   // this race's draw
+  "payload": "pump",                   // or "transfer"
+  "pump": { "mint": "…", "spend_lamports": …, "min_tokens_out": … },     // the buy, if payload is pump
+  "payload_fallback": null,            // why a pump race ran as a transfer, if it did
   "tunneling": { "provider": "tunneling", "signature": "…", "tip_account": "…",
                  "send": { "accepted": true, "http_status": 200, "response_ms": 1, "error": null },
-                 "landed_slot": 471292840, "landed_err": null },
+                 "landed_slot": 471292840, "landed_leader": "…", "landed_err": null },
   "rival":     { "provider": "helius", … "landed_slot": null },
   "winner": "tunneling",
   "valid": true
 }
 ```
+
+Records written before leaders were recorded get them added when `run` starts, marked
+`"leaders_backfilled": true` (their client and version are the ones current at backfill time); records that
+have leaders but no client name get it the same way, marked `"client_backfilled": true`. None of the
+leader fields are published: with the hour, a leader narrows a race down to a few slots.
 
 ## License
 

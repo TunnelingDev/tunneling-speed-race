@@ -4,6 +4,7 @@
 //!   once <competitor>   one race right now
 //!   probe <provider> [n] send n solo transactions to one provider and report whether they land
 //!   schedule            print today's send times for this region (private: do not share)
+//!   simulate [n]        build n race transactions with the current settings and simulate them
 //!   publish             rebuild the public board file and run PUBLISH_CMD
 //!   prove <public id>   print what is needed to verify one race's proof (reveals that day's key)
 //!
@@ -12,6 +13,7 @@
 mod config;
 mod provider;
 mod public;
+mod pump;
 mod race;
 mod rpc;
 mod secret;
@@ -35,7 +37,7 @@ async fn main() -> Result<()> {
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     if cmd == "help" || cmd == "-h" || cmd == "--help" {
         println!(
-            "usage: tunneling-speed-race run | once <competitor> | probe <provider> [count] | schedule | publish | prove <public id>"
+            "usage: tunneling-speed-race run | once <competitor> | probe <provider> [count] | schedule | simulate [n] | publish | prove <public id>"
         );
         return Ok(());
     }
@@ -70,6 +72,8 @@ async fn main() -> Result<()> {
         rpc,
         tunneling,
         rivals,
+        versions: Default::default(),
+        mint_programs: Default::default(),
     };
 
     match cmd {
@@ -82,6 +86,13 @@ async fn main() -> Result<()> {
                     fmt(at),
                     rival_for(&ctx, today, k).kind.name()
                 );
+            }
+        }
+        "simulate" => {
+            // Build race transactions with the current settings and simulate them (nothing is sent).
+            let n: usize = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(1);
+            for _ in 0..n {
+                println!("{}", race::simulate(&ctx).await?);
             }
         }
         "publish" => {
@@ -149,6 +160,17 @@ async fn main() -> Result<()> {
         }
         "run" => {
             check_setup(&ctx).await?;
+            match race::backfill_leaders(&ctx).await {
+                Ok(0) => {}
+                Ok(n) => println!(
+                    "{} added leaders to {n} earlier races",
+                    fmt(Utc::now().timestamp_millis())
+                ),
+                Err(e) => println!(
+                    "{} leader backfill failed: {e:#}",
+                    fmt(Utc::now().timestamp_millis())
+                ),
+            }
             // The public file changes only at six-hour boundaries (see `public`), never right after
             // a race, so the moment it changes says nothing about when a race was sent.
             let now = Utc::now().timestamp_millis();

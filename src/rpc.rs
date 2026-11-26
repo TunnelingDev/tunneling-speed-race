@@ -7,11 +7,20 @@ use serde_json::{Value, json};
 use solana_hash::Hash;
 use solana_pubkey::Pubkey;
 use solana_signature::Signature;
+use std::collections::HashMap;
 use std::time::Duration;
 
 pub struct Rpc {
     url: String,
     http: reqwest::Client,
+}
+
+/// What a node reports about itself in gossip.
+#[derive(Clone, Debug, Default)]
+pub struct NodeInfo {
+    /// e.g. Agave, JitoLabs, AgaveBam, Firedancer, HarmonicAgave.
+    pub client: Option<String>,
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -97,6 +106,54 @@ impl Rpc {
         Ok(!v["value"].is_null())
     }
 
+    /// Owner program and data of an account at `confirmed`, or `None` if it does not exist.
+    pub async fn account(&self, address: &Pubkey) -> Result<Option<(Pubkey, Vec<u8>)>> {
+        let v = self
+            .call(
+                "getAccountInfo",
+                json!([address.to_string(), { "encoding": "base64", "commitment": "confirmed" }]),
+            )
+            .await?;
+        let value = &v["value"];
+        if value.is_null() {
+            return Ok(None);
+        }
+        let owner: Pubkey = value["owner"]
+            .as_str()
+            .ok_or_else(|| anyhow!("getAccountInfo: no owner"))?
+            .parse()
+            .map_err(|e| anyhow!("getAccountInfo: bad owner: {e:?}"))?;
+        let data = value["data"][0]
+            .as_str()
+            .ok_or_else(|| anyhow!("getAccountInfo: no data"))?;
+        Ok(Some((owner, BASE64_STANDARD.decode(data)?)))
+    }
+
+    /// Simulate a signed transaction (no signature check, current blockhash state). Returns the
+    /// error, if any, the compute units used and the program logs.
+    pub async fn simulate(
+        &self,
+        base64_tx: &str,
+    ) -> Result<(Option<String>, Option<u64>, Vec<String>)> {
+        let v = self
+            .call(
+                "simulateTransaction",
+                json!([base64_tx, { "encoding": "base64", "sigVerify": false, "commitment": "confirmed" }]),
+            )
+            .await?;
+        let value = &v["value"];
+        let err = (!value["err"].is_null()).then(|| value["err"].to_string());
+        let logs = value["logs"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|l| l.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok((err, value["unitsConsumed"].as_u64(), logs))
+    }
+
     pub async fn send_transaction(&self, base64_tx: &str) -> Result<String> {
         let v = self
             .call(
@@ -130,6 +187,38 @@ impl Rpc {
         let authority = Pubkey::try_from(&bytes[8..40]).map_err(|_| anyhow!("bad authority"))?;
         let hash = Hash::new_from_array(bytes[40..72].try_into()?);
         Ok((hash, authority))
+    }
+
+    /// Leader identity of each slot in `[start, start + limit)` (limit at most 5000).
+    pub async fn slot_leaders(&self, start: u64, limit: u64) -> Result<Vec<String>> {
+        let v = self
+            .call("getSlotLeaders", json!([start, limit.clamp(1, 5000)]))
+            .await?;
+        let arr = v
+            .as_array()
+            .ok_or_else(|| anyhow!("getSlotLeaders: not an array"))?;
+        Ok(arr
+            .iter()
+            .map(|x| x.as_str().unwrap_or_default().to_string())
+            .collect())
+    }
+
+    /// Client name and software version reported in gossip for every node, by identity.
+    pub async fn node_versions(&self) -> Result<HashMap<String, NodeInfo>> {
+        let v = self.call("getClusterNodes", json!([])).await?;
+        let arr = v
+            .as_array()
+            .ok_or_else(|| anyhow!("getClusterNodes: not an array"))?;
+        Ok(arr
+            .iter()
+            .filter_map(|n| {
+                let info = NodeInfo {
+                    client: n["clientId"].as_str().map(str::to_string),
+                    version: n["version"].as_str().map(str::to_string),
+                };
+                Some((n["pubkey"].as_str()?.to_string(), info))
+            })
+            .collect())
     }
 
     /// Status of each signature, `None` while it has not landed.
